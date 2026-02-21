@@ -97,6 +97,115 @@ export default function App() {
     }
   }, [facingMode, showToast]);
 
+  // Apply pixel-level filter manipulation (works on all mobile browsers)
+  const applyPixelFilter = useCallback((ctx, w, h, lut, adj) => {
+    const imageData = ctx.getImageData(0, 0, w, h);
+    const data = imageData.data;
+
+    // Precompute LUT color shifts
+    let rShift = 0, gShift = 0, bShift = 0;
+    let grayAmount = 0, sepiaAmount = 0;
+    let contrastMult = 1, satMult = 1, brightMult = 1;
+
+    switch (lut) {
+      case 'kodak':
+        sepiaAmount = 0.15; satMult = 1.2; contrastMult = 1.12; brightMult = 1.05; break;
+      case 'teal-orange':
+        rShift = 30; gShift = -10; bShift = -20; contrastMult = 1.2; satMult = 1.3; brightMult = 0.95; break;
+      case 'noir':
+        grayAmount = 1; contrastMult = 1.5; brightMult = 0.85; break;
+      case 'bleach':
+        grayAmount = 0.5; contrastMult = 1.4; satMult = 0.6; brightMult = 0.9; break;
+      case 'neon-night':
+        rShift = -30; gShift = -20; bShift = 40; contrastMult = 1.3; satMult = 1.8; brightMult = 0.85; break;
+      case 'golden-reel':
+        sepiaAmount = 0.4; satMult = 1.6; brightMult = 1.1; contrastMult = 1.1; break;
+      case 'arctic':
+        rShift = -20; gShift = 0; bShift = 30; satMult = 0.5; brightMult = 1.15; contrastMult = 1.1; break;
+      case 'dreamstate':
+        sepiaAmount = 0.2; satMult = 0.7; contrastMult = 0.85; brightMult = 1.15; break;
+      case 'hard-boiled':
+        sepiaAmount = 0.3; contrastMult = 1.6; satMult = 0.5; brightMult = 0.8; break;
+      default: break;
+    }
+
+    // Apply adjustments on top
+    brightMult *= adj.brightness / 100;
+    contrastMult *= adj.contrast / 100;
+    satMult *= adj.saturation / 100;
+
+    const contrastFactor = (259 * (contrastMult * 255 - 255)) / (255 * (259 - (contrastMult * 255 - 255)));
+
+    for (let i = 0; i < data.length; i += 4) {
+      let r = data[i], g = data[i+1], b = data[i+2];
+
+      // Brightness
+      r *= brightMult; g *= brightMult; b *= brightMult;
+
+      // Grayscale
+      if (grayAmount > 0) {
+        const gray = 0.299 * r + 0.587 * g + 0.114 * b;
+        r = r + (gray - r) * grayAmount;
+        g = g + (gray - g) * grayAmount;
+        b = b + (gray - b) * grayAmount;
+      }
+
+      // Sepia
+      if (sepiaAmount > 0) {
+        const sr = r * 0.393 + g * 0.769 + b * 0.189;
+        const sg = r * 0.349 + g * 0.686 + b * 0.168;
+        const sb = r * 0.272 + g * 0.534 + b * 0.131;
+        r = r + (sr - r) * sepiaAmount;
+        g = g + (sg - g) * sepiaAmount;
+        b = b + (sb - b) * sepiaAmount;
+      }
+
+      // Saturation
+      if (satMult !== 1) {
+        const gray = 0.299 * r + 0.587 * g + 0.114 * b;
+        r = gray + (r - gray) * satMult;
+        g = gray + (g - gray) * satMult;
+        b = gray + (b - gray) * satMult;
+      }
+
+      // Contrast
+      if (contrastMult !== 1) {
+        r = contrastFactor * (r - 128) + 128;
+        g = contrastFactor * (g - 128) + 128;
+        b = contrastFactor * (b - 128) + 128;
+      }
+
+      // Color shifts (for teal-orange, neon, etc.)
+      r += rShift; g += gShift; b += bShift;
+
+      // Hue rotation (warmth)
+      if (adj.hue !== 0) {
+        const angle = (adj.hue * Math.PI) / 180;
+        const cos = Math.cos(angle), sin = Math.sin(angle);
+        const nr = r * (0.213 + cos*0.787 - sin*0.213) + g * (0.715 - cos*0.715 - sin*0.715) + b * (0.072 - cos*0.072 + sin*0.928);
+        const ng = r * (0.213 - cos*0.213 + sin*0.143) + g * (0.715 + cos*0.285 + sin*0.140) + b * (0.072 - cos*0.072 - sin*0.283);
+        const nb = r * (0.213 - cos*0.213 - sin*0.787) + g * (0.715 - cos*0.715 + sin*0.715) + b * (0.072 + cos*0.928 + sin*0.072);
+        r = nr; g = ng; b = nb;
+      }
+
+      data[i]   = Math.min(255, Math.max(0, r));
+      data[i+1] = Math.min(255, Math.max(0, g));
+      data[i+2] = Math.min(255, Math.max(0, b));
+    }
+
+    ctx.putImageData(imageData, 0, 0);
+
+    // Vignette overlay
+    if (adj.vignette > 0) {
+      const v = adj.vignette / 100;
+      const grad = ctx.createRadialGradient(w/2, h/2, h*0.25, w/2, h/2, h*0.80);
+      grad.addColorStop(0, 'rgba(0,0,0,0)');
+      grad.addColorStop(1, `rgba(0,0,0,${v * 0.85})`);
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
+    }
+  }, []);
+
   // Capture photo
   const capturePhoto = useCallback(() => {
     const video = videoRef.current;
@@ -111,12 +220,14 @@ export default function App() {
 
     const vw = video.videoWidth || 480;
     const vh = video.videoHeight || 640;
-    const offscreen = offscreenRef.current;
-    offscreen.width = vw;
-    offscreen.height = vh;
-    const ctx = offscreen.getContext('2d');
 
-    // Mirror for selfie
+    // Draw video frame to canvas
+    const canvas = document.createElement('canvas');
+    canvas.width = vw;
+    canvas.height = vh;
+    const ctx = canvas.getContext('2d');
+
+    // Mirror for selfie cam
     if (facingMode === 'user') {
       ctx.save();
       ctx.translate(vw, 0);
@@ -127,32 +238,16 @@ export default function App() {
       ctx.drawImage(video, 0, 0, vw, vh);
     }
 
-    // Bake filter
-    const filterStr = buildFilterString();
-    const tmp = document.createElement('canvas');
-    tmp.width = vw; tmp.height = vh;
-    const tmpCtx = tmp.getContext('2d');
-    tmpCtx.filter = filterStr;
-    tmpCtx.drawImage(offscreen, 0, 0, vw, vh);
+    // Apply pixel-level filter (cross-browser safe)
+    applyPixelFilter(ctx, vw, vh, activeLut, adjustments);
 
-    // Vignette
-    if (adjustments.vignette > 0) {
-      tmpCtx.filter = 'none';
-      const v = adjustments.vignette / 100;
-      const grad = tmpCtx.createRadialGradient(vw/2, vh/2, vh*0.3, vw/2, vh/2, vh*0.78);
-      grad.addColorStop(0, 'rgba(0,0,0,0)');
-      grad.addColorStop(1, `rgba(0,0,0,${v * 0.82})`);
-      tmpCtx.fillStyle = grad;
-      tmpCtx.fillRect(0, 0, vw, vh);
-    }
-
-    const dataURL = tmp.toDataURL('image/jpeg', 0.93);
+    const dataURL = canvas.toDataURL('image/jpeg', 0.93);
     const newItem = { dataURL, lut: activeLut, aiCaption: null };
 
     setGallery(prev => [newItem, ...prev]);
     setFrameCount(c => c + 1);
     showToast('✦ Frame captured');
-  }, [isLive, facingMode, buildFilterString, activeLut, adjustments, showToast]);
+  }, [isLive, facingMode, activeLut, adjustments, applyPixelFilter, showToast]);
 
   // Adjustments
   const handleAdjustChange = useCallback((key, val) => {
